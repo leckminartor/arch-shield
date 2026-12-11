@@ -20,7 +20,7 @@ This is the primary database for detecting known-bad packages. When the systemd 
 
 - **Repository:** [leckminartor/ks-aur-scanner](https://github.com/leckminartor/ks-aur-scanner)
 - **Type:** PKGBUILD static analysis engine
-- **Contents:** 87 detection rules for malicious patterns in PKGBUILDs
+- **Contents:** 94 detection rules for malicious patterns in PKGBUILDs
 - **Used by:** System Scan (Layer 2), Package Check, Shell Integration
 
 This scanner performs static analysis on PKGBUILDs — it doesn't need a database of known-bad packages, it detects *patterns* that indicate malicious intent.
@@ -28,6 +28,28 @@ This scanner performs static analysis on PKGBUILDs — it doesn't need a databas
 ---
 
 ## Community Feeds
+
+### Wave-4 Campaign Database (embedded in aur-scan v2.6.0)
+
+Two campaigns are fully embedded in the scanner IOC DB (round 3, updated 2026-12-11):
+
+- **DirtyBlanket (npm, 2026-09-29, SafeDep):** worm staging scripts from
+  `hellscripter/install-scripts` (Codeberg/GitFlic) laundered through **unpinned**
+  `web.archive.org` snapshots; modified CHAOS RAT (randomized config keys) persisted as
+  a fake systemd "Font Rendering Service" (`systemd-fontd`); C2 tunnelled via Tor proxy
+  env (`HTTP_PROXY→127.0.0.1:9050`); spreads via stolen SSH keys over `known_hosts`,
+  npm tokens, and AUR `.install` poisoning. Detection: rules ATOMIC-013/014/015,
+  PERSIST-007 + 9 npm name IOCs.
+- **AUR typosquat wave (marchos1as, 2026-10-13/14, TrustSight/aur-general):**
+  near-miss clones of `yay`/`paru`/Brave/Dropbox (`yyay`, `ya`, `paur`, `bfave-bin`,
+  `dropbpx`, `droopbox`…). Byte-identical legitimate upstream tarball (checksums pass!)
+  with the payload top-level in a committed `.install` scriptlet, fetching via an
+  unpinned Wayback URL wrapping gitflic.ru. Detection: rule ATOMIC-013, 16 AUR name
+  IOCs (AurPackage IOC now also fires in the scan flow, not just the system scan),
+  NAME-001 typosquat heuristic (OSA-Damerau, medium/review-only).
+  Deliberately NOT blocklisted per the design rule: 2-char names (`ay`, `ya`),
+  word-like short names (`hay`, `tay` — covered by NAME-001 heuristics instead), and
+  `firefox-git(-bin)` (hijacked-then-restored legitimate package).
 
 ### HedgeDoc Feed
 

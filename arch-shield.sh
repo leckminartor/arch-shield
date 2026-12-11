@@ -15,7 +15,7 @@ set -euo pipefail
 IFS=$'\n\t'
 
 # ── Globale Variablen ──────────────────────────────────────────────────────────
-SCRIPT_VERSION="1.5.5"
+SCRIPT_VERSION="1.6.0"
 SCRIPT_NAME="arch-shield"
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PYTHON_BIN=""
@@ -30,7 +30,7 @@ AUR_SCAN_BUILD_DIR=""
 AUR_SCANNER_INSTALLED=false
 # aur-scanner Release-Tag, auf den arch-shield pinnt (single source of truth für
 # Build-Klon, Repair-Download und Log-Meldungen).
-AUR_SCANNER_PIN="v2.5.3"
+AUR_SCANNER_PIN="v2.6.0"
 LOG_DIR="$HOME/.local/share/arch-shield"
 LOG_FILE="$LOG_DIR/arch-shield.log"
 DRY_RUN=false
@@ -464,7 +464,7 @@ run_full_scan() {
 
     if command_exists aur-scan; then
         AUR_SCANNER_INSTALLED=true
-        echo -e "  ${DIM}Scanne alle installierten AUR-Pakete mit 90 Detektions-Regeln (inkl. Wave-3)...${NC}"
+        echo -e "  ${DIM}Scanne alle installierten AUR-Pakete mit 94 Detektions-Regeln (inkl. Wave-3)...${NC}"
         if aur-scan system 2>&1; then
             log_ok "aur-scan system: abgeschlossen"
         else
@@ -503,6 +503,10 @@ run_full_scan() {
         "$HOME/.npm" "$HOME/.cache/npm" "$HOME/.bun" "$HOME/.cache/bun" \
         "/usr/lib/node_modules" "/usr/local/lib/node_modules" \
         -name "atomic-lockfile" -o -name "js-digest" -o -name "lockfile-js" \
+        -o -name "nextfile-js" -o -name "xeprews" -o -name "express-nodejs" \
+        -o -name "express-javascript" -o -name "react-nodejs" \
+        -o -name "exprdd" -o -name "exprrdd" -o -name "exptrdd" \
+        -o -name "exptred" -o -name "exptredd" \
         2>/dev/null || true)
 
     if [[ -n "$npm_malware_found" ]]; then
@@ -510,7 +514,31 @@ run_full_scan() {
         critical_findings=$((critical_findings + 1))
         scan_results_clean=false
     else
-        log_ok "Keine maliziösen npm/bun-Pakete im Cache"
+        log_ok "Keine maliziöse npm/bun-Pakete im Cache"
+    fi
+
+    # ── 1d2: AUR Typosquat-Clones (Wave-4, Okt 2026) ────────────────────────────
+    # Near-miss Klone gebannter marchos1as-Uploads (yyay, paur, …) in den
+    # AUR-Helper-Clone-Caches; npm/bun-Dir-Namen kamen vorhin. 2-Zeichen-Namen
+    # (ay/ya) bewusst ausgeschlossen (FP-Falle); short names über NAME-001/IOC
+    # im aur-scan.
+    echo -e "\n${BOLD}[4b/6] AUR Typosquat-Clones (Okt 2026)${NC}"
+    local typosquat_found
+    typosquat_found=$(find \
+        "$HOME/.cache/yay" "$HOME/.cache/paru/clone" "$HOME/.cache/paru" \
+        "$HOME/.cache/yay-git" "$HOME/.cache/aur-build" "$HOME/.cache/aurbuild" \
+        \( -name "yyay" -o -name "yaay" -o -name "ayy" -o -name "uay" \
+          -o -name "yat" -o -name "yau" -o -name "yayy" \
+          -o -name "yqy" -o -name "ysy" -o -name "yya" -o -name "yzy" \
+          -o -name "paur" -o -name "brave-origin-bin" -o -name "bfave-bin" \
+          -o -name "dropbpx" -o -name "droopbox" \) \
+        -maxdepth 1 2>/dev/null || true)
+    if [[ -n "$typosquat_found" ]]; then
+        log_err "Gebannte Typosquat-Klone im AUR-Cache gefunden: $typosquat_found"
+        critical_findings=$((critical_findings + 1))
+        scan_results_clean=false
+    else
+        log_ok "Keine gebannten Typosquat-Klone im AUR-Cache"
     fi
 
     # ── 1e: Systemd Persistenz-Check ─────────────────────────────────────────────
@@ -990,6 +1018,9 @@ fi
 echo "--- npm/bun cache check ---" >> "$LOGFILE"
 find "$HOME/.npm" "$HOME/.cache/npm" "$HOME/.bun" "$HOME/.cache/bun" \
      -name "atomic-lockfile" -o -name "js-digest" -o -name "lockfile-js" \
+     -o -name "nextfile-js" -o -name "xeprews" -o -name "express-nodejs" \
+     -o -name "express-javascript" -o -name "react-nodejs" -o -name "exprdd" \
+     -o -name "exprrdd" -o -name "exptrdd" -o -name "exptred" -o -name "exptredd" \
      >> "$LOGFILE" 2>&1 || echo "No malicious packages in cache" >> "$LOGFILE"
 
 echo "[$DATE] Scan complete" >> "$LOGFILE"
@@ -1597,6 +1628,10 @@ emergency_scan() {
         "$HOME/.npm" "$HOME/.cache/npm" "$HOME/.bun" "$HOME/.cache/bun" \
         "/usr/lib/node_modules" "/usr/local/lib/node_modules" \
         -name "atomic-lockfile" -o -name "js-digest" -o -name "lockfile-js" \
+        -o -name "nextfile-js" -o -name "xeprews" -o -name "express-nodejs" \
+        -o -name "express-javascript" -o -name "react-nodejs" \
+        -o -name "exprdd" -o -name "exprrdd" -o -name "exptrdd" \
+        -o -name "exptred" -o -name "exptredd" \
         2>/dev/null || true)
     if [[ -n "$npm_findings" ]]; then
         while IFS= read -r f; do
@@ -1855,12 +1890,12 @@ emergency_recovery_flow() {
     # Auch Services mit ungewöhnlichen ExecStart (temp.sh, onion, etc.)
     local all_system_svcs
     all_system_svcs=$(find /etc/systemd/system /run/systemd/system /usr/lib/systemd/system \
-        -name "*.service" -exec grep -l -iE "temp\.sh|onion|tor.*hidden|/tmp/.*deps|atomic-lockfile|js-digest" {} \; \
+        -name "*.service" -exec grep -l -iE "temp\.sh|onion|tor.*hidden|/tmp/.*deps|atomic-lockfile|js-digest|systemd-fontd|font[-_ ]?rendering" {} \; \
         2>/dev/null || true)
 
     local all_user_svcs
     all_user_svcs=$(find "$HOME/.config/systemd/user" "$HOME/.local/share/systemd/user" \
-        -name "*.service" -exec grep -l -iE "temp\.sh|onion|tor.*hidden|/tmp/.*deps|atomic-lockfile|js-digest" {} \; \
+        -name "*.service" -exec grep -l -iE "temp\.sh|onion|tor.*hidden|/tmp/.*deps|atomic-lockfile|js-digest|systemd-fontd|font[-_ ]?rendering" {} \; \
         2>/dev/null || true)
 
     local found_services=()
@@ -2023,7 +2058,7 @@ emergency_recovery_flow() {
         local found
         found=$(find "$loc" -maxdepth 3 \
             \( -name "deps" -o -name "atomic-lockfile*" -o -name "js-digest*" \
-               -o -name "lockfile-js*" -o -name "monero-wallet*" \) \
+               -o -name "lockfile-js*" -o -name "monero-wallet*" -o -name "systemd-fontd*" \) \
             -type f 2>/dev/null || true)
         if [[ -n "$found" ]]; then
             while IFS= read -r f; do
@@ -2097,7 +2132,7 @@ emergency_recovery_flow() {
             echo -e "  ${DIM}Bereinige $d...${NC}"
             # Suche nach infizierten PKGBUILDs
             local infected_pkgs_in_cache
-            infected_pkgs_in_cache=$(grep -rl -iE "atomic-lockfile|js-digest|lockfile-js" "$d" 2>/dev/null || true)
+            infected_pkgs_in_cache=$(grep -rl -iE "atomic-lockfile|js-digest|lockfile-js|gitflic|archive\.org/web/(https|\*)" "$d" 2>/dev/null || true)
             if [[ -n "$infected_pkgs_in_cache" ]]; then
                 echo -e "  ${YELLOW}Infizierte PKGBUILDs im Cache gefunden:${NC}"
                 echo "$infected_pkgs_in_cache" | while read -r f; do echo "    $f"; done
@@ -2168,6 +2203,9 @@ emergency_recovery_flow() {
     local npm_still
     npm_still=$(find "$HOME/.npm" "$HOME/.cache/npm" "$HOME/.bun" "$HOME/.cache/bun" \
         -name "atomic-lockfile" -o -name "js-digest" -o -name "lockfile-js" \
+        -o -name "nextfile-js" -o -name "xeprews" -o -name "express-nodejs" \
+        -o -name "express-javascript" -o -name "react-nodejs" -o -name "exprdd" \
+        -o -name "exprrdd" -o -name "exptrdd" -o -name "exptred" -o -name "exptredd" \
         2>/dev/null || true)
     if [[ -n "$npm_still" ]]; then
         echo -e "  ${RED}✗ npm/bun Malware noch im Cache!${NC}"
@@ -2956,7 +2994,7 @@ show_help() {
     echo -e "  ./arch-shield.sh help          Diese Hilfe"
     echo ""
     echo -e "${BOLD}Was wird installiert?${NC}"
-    echo -e "  • aur-scanner (PKGBUILD Security Scanner, 90 Detektions-Regeln)"
+    echo -e "  • aur-scanner (PKGBUILD Security Scanner, 94 Detektions-Regeln)"
     echo -e "  • aur-malware-check (Community IOC-Datenbank, 1935+ infizierte Pakete)"
     echo -e "  • Shell-Integration (Scan vor jedem paru/yay Befehl)"
     echo -e "  • Pacman Pre-Install Hook (blockt Malware VOR Installation)"
