@@ -6,6 +6,50 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ---
 
+## [1.6.1] — 2026-12-30
+
+### Changed — aur-scan-Pin v2.6.0 → v2.6.1
+
+Recherche-Stand 30.12.2026: **keine neue AUR-Angriffswelle** seit dem 11.12.-Release
+(Arch-News unverändert, Monthly Report 11/2026 nennt kein Reopen-Datum, traur-
+Incident-Register endet am 25.11., AUR-Account-Erstellung und Adoptionen bleiben
+gesperrt). Die Dezember-Kampagnen (AdalFlow/PyPI, pyXCP, Anacron/Debian, GoJSON)
+sind nicht AUR-spezifisch. Der Pin zieht dennoch nach, weil v2.6.1 zwei
+**gemessene Erkennungslücken** und drei **gemessene False Positive** schließt:
+
+**Neue Erkennung (Payloads in committeten Repo-Dateien):**
+
+- **ATOMIC-016** — Text-Payload in einer committeten Helper-Datei (`/.helper.sh`,
+  von `prepare()`/`build()`/`package()` oder dem Install-Scriptlet aufgerufen;
+  DirtyBlanket-Wurm, `xsnow`-Dropper B8). Pipe-to-Shell, `base64 -d | sh`,
+  Fetch-nach-`/tmp`-und-Ausführen, Tor-Proxy, `known_hosts`-Sweep, Reverse-Shell,
+  Shell-RC-Write, Backdoor-Artefakte. Critical bei nachgewiesenem Aufruf.
+- **ATOMIC-017** — als Font/Medien-Datei deklarierter Code (B12: `glanced`,
+  `tokentracker-cli`, `tokentracker-bin`, `claude-config-bin` — JS in Fake-`.woff2`),
+  inklusive Polyglot mit gültigem Magic-Prefix.
+- **ATOMIC-018** — Scan-Truncation wird als High gemeldet (Decoy-Flut kann keinen
+  Payload mehr unsichtbar machen, ohne dass das Ergebnis „unvollständig" sagt).
+
+**Behobene False Positive (auf dem eigenen System gemessen, `aur-scan system`):**
+
+- **FUNC-001** feuerte auf `neofetch`/`fastfetch`-artigen Dateinamen im
+  `package()` (`install -Dm755 neofetch …`).
+- **PERSIST-003** feuerte auf `google-chrome`, weil das Paket einen
+  Upstream-Cronjob *entfernt* (`rm -r "$pkgdir"/etc/cron.daily/`).
+- **DEEP-001** (Critical) feuerte auf `sdrsharp` über `unzip` + `… | install
+  /dev/stdin` (Icon-Pipeline).
+
+Verifikation: `aur-scan system --rescan` über alle 13 installierten AUR-Pakete →
+0 Findings, keine IOC-Namens-Treffer; `aur-scan` v2.6.1 mit 306 Core-Tests
+(0 failed) im Distrobox-Container `aur-shield-test`.
+
+**arch-shield-Änderungen (v1.6.1):**
+
+- `AUR_SCANNER_PIN` v2.6.0 → v2.6.1, `SCRIPT_VERSION` 1.6.0 → 1.6.1,
+  README-Badge aktualisiert, Version-History ergänzt.
+- Keine Änderung an Scan-Modulen, Grep-Filtern oder der C2-Blocklist nötig — die
+  IOC-Datenbank ist unverändert (keine neuen permanent-bösartigen Indikatoren).
+
 ## [1.6.0] — 2026-12-11
 
 ### Added — Wave-4-Kampagnen-Abdeckung (DirtyBlanket-Wurm, Okt-2026-Typosquat-Welle)
@@ -399,6 +443,7 @@ over Tor disguised as `argv[0]=dbus-daemon`.
 | 1.5.4 | 2026-09-26 | aur-scanner-Pin v2.5.2 → v2.5.3 (ehrliche Multi-Package-Warnung, `multi_package_policy`-Config warn|abort, False-Assurance-Fix) |
 | 1.5.5 | 2026-09-30 | Fix: Guarded shell-integration source (alle 4 Shells) + Migration bare→guarded + Repair fehlender Integrations-Dateien (SHA256-verifiziert) |
 | 1.6.0 | 2026-12-11 | Wave-4-Abdeckung: DirtyBlanket-Wurm (npm-IOCs, systemd-fontd, Tor-Proxy) + Okt-2026-Typosquat-Welle (16 gebannte Namen, Archiv-Laundering-Grep), aur-scan-Pin v2.6.0 |
+| 1.6.1 | 2026-12-30 | aur-scan-Pin v2.6.1: Payloads in committeten Repo-Dateien (ATOMIC-016/017/018) + drei gemessene False Positive behoben (FUNC-001 `*fetch`-Dateinamen, PERSIST-003 Cron-Löschung, DEEP-001 `unzip`+/dev/stdin) |
 
 ---
 

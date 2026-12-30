@@ -15,7 +15,7 @@ set -euo pipefail
 IFS=$'\n\t'
 
 # ── Globale Variablen ──────────────────────────────────────────────────────────
-SCRIPT_VERSION="1.6.0"
+SCRIPT_VERSION="1.6.1"
 SCRIPT_NAME="arch-shield"
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PYTHON_BIN=""
@@ -30,7 +30,7 @@ AUR_SCAN_BUILD_DIR=""
 AUR_SCANNER_INSTALLED=false
 # aur-scanner Release-Tag, auf den arch-shield pinnt (single source of truth für
 # Build-Klon, Repair-Download und Log-Meldungen).
-AUR_SCANNER_PIN="v2.6.0"
+AUR_SCANNER_PIN="v2.6.1"
 LOG_DIR="$HOME/.local/share/arch-shield"
 LOG_FILE="$LOG_DIR/arch-shield.log"
 DRY_RUN=false

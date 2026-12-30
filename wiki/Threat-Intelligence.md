@@ -29,7 +29,7 @@ This scanner performs static analysis on PKGBUILDs — it doesn't need a databas
 
 ## Community Feeds
 
-### Wave-4 Campaign Database (embedded in aur-scan v2.6.0)
+### Wave-4 Campaign Database (embedded in aur-scan v2.6.x)
 
 Two campaigns are fully embedded in the scanner IOC DB (round 3, updated 2026-12-11):
 
