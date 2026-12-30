@@ -15,7 +15,7 @@ set -euo pipefail
 IFS=$'\n\t'
 
 # ── Globale Variablen ──────────────────────────────────────────────────────────
-SCRIPT_VERSION="1.6.1"
+SCRIPT_VERSION="1.6.2"
 SCRIPT_NAME="arch-shield"
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PYTHON_BIN=""
@@ -34,6 +34,11 @@ AUR_SCANNER_PIN="v2.6.1"
 LOG_DIR="$HOME/.local/share/arch-shield"
 LOG_FILE="$LOG_DIR/arch-shield.log"
 DRY_RUN=false
+# Ergebnis der pacman-Signatur-Prüfung (3b): aufgelöster globaler SigLevel und
+# ob die Prüfung überhaupt durchgeführt werden konnte. Ein "nicht geprüft" darf
+# nie als "OK" erscheinen.
+PACMAN_SIG_AUDITED=false
+PACMAN_GLOBAL_SIG=""
 FORCE_YES=false
 
 # Cleanup-Trap für temporäre Verzeichnisse
@@ -75,6 +80,43 @@ confirm() {
 }
 
 command_exists() { command -v "$1" &>/dev/null; }
+
+# Bewertet einen von `pacman-conf` AUFGELÖSTEN SigLevel-Block (ein Token pro
+# Zeile, z. B. "PackageRequired / PackageTrustedOnly / DatabaseOptional /
+# DatabaseTrustedOnly") und setzt:
+#   SIG_LEVEL_VERDICT = ok | warn | insecure | critical
+#   SIG_LEVEL_REASON  = Klartext-Begründung
+#
+# Aufgelöste Werte statt eigener INI-Auswertung, weil pacman.conf Include=,
+# geerbte [options]-Werte, mehrere SigLevel-Zeilen pro Sektion (letzte gewinnt)
+# und die Package*/Database*-Präfixe erlaubt — jede Nachbildung davon wich im
+# Review von pacman ab (falscher Alarm bei `SigLevel = DatabaseOptional`, das
+# PackageRequired erbt, und stille Lücke bei `PackageOptional`).
+#
+# Semantik: `PackageRequired` = Pakete müssen signiert sein; `PackageOptional`
+# = unsignierte Pakete werden akzeptiert; `PackageNever` = keine Prüfung;
+# `PackageTrustAll` = Signatur Pflicht, aber Vertrauensstufe egal (nur Risiko,
+# wenn ein fremder Schlüssel im Keyring liegt).
+sig_level_verdict() {
+    local resolved="$1"
+    SIG_LEVEL_VERDICT=ok
+    SIG_LEVEL_REASON=""
+
+    if [[ "$resolved" =~ PackageNever ]]; then
+        SIG_LEVEL_VERDICT=critical
+        SIG_LEVEL_REASON="PackageNever — Paketsignaturen werden gar nicht geprüft"
+    elif [[ "$resolved" =~ PackageOptional ]]; then
+        SIG_LEVEL_VERDICT=insecure
+        SIG_LEVEL_REASON="PackageOptional — unsignierte Pakete werden akzeptiert"
+    elif [[ ! "$resolved" =~ PackageRequired ]]; then
+        SIG_LEVEL_VERDICT=insecure
+        SIG_LEVEL_REASON="kein PackageRequired — Paketsignaturen sind nicht erzwungen"
+    elif [[ "$resolved" =~ PackageTrustAll ]]; then
+        SIG_LEVEL_VERDICT=warn
+        SIG_LEVEL_REASON="PackageTrustAll — Signatur Pflicht, Vertrauensstufe wird nicht geprüft"
+    fi
+    return 0
+}
 
 find_python() {
     local pythons=("python3" "python" "python3.12" "python3.13" "python3.14")
@@ -1124,23 +1166,51 @@ SYSCTL
         fi
     fi
 
-    # ── 3b: Pacman SigLevel prüfen ───────────────────────────────────────────────
+    # ── 3b: Pacman SigLevel prüfen (nur [options], aufgelöst) ────────────────────
     echo -e "\n${BOLD}[2/5] Pacman Signatur-Einstellungen${NC}"
 
-    if grep -q "^SigLevel.*Required" /etc/pacman.conf 2>/dev/null; then
-        log_ok "Pacman SigLevel = Required ist gesetzt"
-    else
-        log_wrn "Pacman SigLevel ist nicht strikt — Signaturen könnten optional sein"
-        echo -e "  ${YELLOW}Empfohlen: SigLevel = Required DatabaseOptional${NC}"
-    fi
+    # Die aufgelösten Werte kommen von pacman-conf, nicht aus einem eigenen
+    # INI-Parser: pacman.conf erlaubt Include=, partielle SigLevel-Werte, die
+    # von [options] geerbt werden, mehrere SigLevel-Zeilen pro Sektion
+    # (Reihenfolge zählt) und die Präfixe Package*/Database*. Ein Nachbau davon
+    # war die Fehlerquelle (Fehlalarm auf CachyOS, zwei stille Lücken im Review).
+    PACMAN_CONF_PATH="${PACMAN_CONF:-/etc/pacman.conf}"
+    PACMAN_CONF_BIN=$(command -v pacman-conf || true)
+    local pacman_conf="$PACMAN_CONF_PATH"
+    local pacman_conf_bin="$PACMAN_CONF_BIN"
 
-    # Prüfe auf unsichere SigLevel-Einstellungen in Repository-Sektionen
-    local unsafe_sig
-    unsafe_sig=$(grep -E "^\s*SigLevel\s*=\s*(Optional|Never|TrustAll)" /etc/pacman.conf 2>/dev/null || true)
-    if [[ -n "$unsafe_sig" ]]; then
-        log_wrn "Unsichere SigLevel-Einstellungen gefunden:"
-        echo "$unsafe_sig" | while read -r line; do echo "    $line"; done
-        echo -e "  ${YELLOW}Prüfe ob diese für vertrauenswürdige Repos (z.B. CachyOS) vorgesehen sind.${NC}"
+    if [[ ! -f "$pacman_conf" || ! -r "$pacman_conf" ]]; then
+        log_wrn "pacman.conf nicht lesbar ($pacman_conf) — Signatur-Prüfung NICHT durchgeführt"
+        PACMAN_SIG_AUDITED=false
+    elif [[ -z "$pacman_conf_bin" ]]; then
+        log_wrn "pacman-conf fehlt — Signatur-Einstellungen NICHT geprüft (statt 'OK' geraten)"
+        PACMAN_SIG_AUDITED=false
+    elif ! PACMAN_GLOBAL_SIG=$("$pacman_conf_bin" --config="$pacman_conf" SigLevel 2>/dev/null) \
+         || [[ -z "$PACMAN_GLOBAL_SIG" ]]; then
+        log_wrn "pacman.conf ist für pacman nicht parsebar — Signatur-Prüfung NICHT bewertbar"
+        PACMAN_SIG_AUDITED=false
+    else
+        PACMAN_SIG_AUDITED=true
+        sig_level_verdict "$PACMAN_GLOBAL_SIG"
+        case "$SIG_LEVEL_VERDICT" in
+            ok)       log_ok "Global (options) erzwingt Paketsignaturen (${PACMAN_GLOBAL_SIG//$'\n'/ })" ;;
+            warn)     log_wrn "Global: $SIG_LEVEL_REASON"
+                      echo -e "  ${DIM}  Signatur wird geprüft, nur die Vertrauensstufe nicht — bei Drittanbieter-Repos üblich.${NC}" ;;
+            insecure) log_err "Global: $SIG_LEVEL_REASON"
+                      echo -e "  ${YELLOW}Empfohlen: SigLevel = Required DatabaseOptional in [options]${NC}" ;;
+            critical) log_err "Global: $SIG_LEVEL_REASON"
+                      echo -e "  ${YELLOW}Empfohlen: SigLevel = Required DatabaseOptional in [options]${NC}" ;;
+        esac
+
+        # LocalFileSigLevel: `pacman -U` einer unsignierten Datei ist ein
+        # eigener Injektionspfad — aber AUR-Builds sind grundsätzlich unsigniert,
+        # deshalb bewusst nur ein Hinweis mit Trade-off und keine Wertung.
+        local local_sig
+        local_sig=$("$pacman_conf_bin" --config="$pacman_conf" LocalFileSigLevel 2>/dev/null || true)
+        if [[ -n "$local_sig" ]] && ! [[ "$local_sig" =~ PackageRequired ]]; then
+            echo -e "  ${DIM}Hinweis: LocalFileSigLevel = ${local_sig//$'\n'/ } — 'pacman -U' akzeptiert unsignierte Dateien.${NC}"
+            echo -e "  ${DIM}  Für AUR-Nutzer ist das der Normalfall (selbst gebaute Pakete sind unsigniert).${NC}"
+        fi
     fi
 
     # ── 3c: AUR-Helper Konfiguration ──────────────────────────────────────────────
@@ -1197,30 +1267,68 @@ SYSCTL
 
     # ── 3c.2: CachyOS/Custom Repo SigLevel prüfen ─────────────────────────────────
     echo -e "\n${BOLD}[3c] Repository Signatur-Einstellungen prüfen${NC}"
-    local unsafe_repo_found=false
-    while IFS= read -r repo_line; do
-        local repo_name
-        repo_name=$(echo "$repo_line" | grep -oE '^\[.*\]' | tr -d '[]')
-        if [[ -n "$repo_name" && "$repo_name" != "options" ]]; then
-            local sig_line
-            sig_line=$(grep -A1 "^\[$repo_name\]" /etc/pacman.conf 2>/dev/null | grep "SigLevel" || true)
-            if echo "$sig_line" | grep -qiE "TrustAll|Never|Optional"; then
-                echo -e "  ${RED}✗${NC} [$repo_name] SigLevel = unsicher: ${YELLOW}$(echo "$sig_line" | head -1)${NC}"
-                unsafe_repo_found=true
-            fi
-        fi
-    done < <(grep '^\[' /etc/pacman.conf)
 
-    if [[ "$unsafe_repo_found" == "true" ]]; then
-        echo ""
-        echo -e "  ${RED}⚠️  UNSICHERE REPO-CONFIG GEFUNDEN!${NC}"
-        echo -e "  ${YELLOW}TrustAll deaktiviert Paketsignatur-Prüfung komplett.${NC}"
-        echo -e "  ${YELLOW}Ein kompromittierter Mirror kann beliebige Pakete einschleusen.${NC}"
-        echo ""
-        echo -e "  ${BOLD}Fix:${NC} sudo sed -i 's/SigLevel = Optional TrustAll/SigLevel = Required DatabaseOptional/' /etc/pacman.conf"
-        echo -e "  ${DIM}  Falls CachyOS-Repo keine Signatur hat: SigLevel = Required DatabaseOptional${NC}"
+    # Aufgelöste Werte je Repo, ebenfalls von pacman-conf: das berücksichtigt
+    # Include=, geerbte [options]-Werte, mehrere SigLevel-Zeilen (letzte gewinnt)
+    # und die Package*/Database*-Präfixe. Ein eigener INI-Parser hat genau daran
+    # gescheitert (Review: drei Divergenzen zu pacman, zwei davon still).
+    if [[ "$PACMAN_SIG_AUDITED" != "true" ]]; then
+        log_wrn "Repo-Signaturen NICHT geprüft — siehe [2/5] oben"
     else
-        log_ok "Alle Repos haben sichere SigLevel-Einstellungen"
+        local pacman_conf="$PACMAN_CONF_PATH"
+        local pacman_conf_bin="$PACMAN_CONF_BIN"
+        local unsafe_repo_found=false trust_repo_found=false
+        local repo_total=0 repo_checked=0 repo_inherited=0
+        local -a weak_repos=() trust_repos=()
+        while IFS= read -r repo_name; do
+            [[ -z "$repo_name" ]] && continue
+            repo_total=$((repo_total + 1))
+            local repo_sig
+            repo_sig=$("$pacman_conf_bin" --config="$pacman_conf" --repo="$repo_name" SigLevel 2>/dev/null || true)
+            if [[ -z "$repo_sig" ]]; then
+                # Kein eigener Wert: pacman erbt den [options]-Block.
+                repo_sig="$PACMAN_GLOBAL_SIG"
+                repo_inherited=$((repo_inherited + 1))
+            else
+                repo_checked=$((repo_checked + 1))
+            fi
+            sig_level_verdict "$repo_sig"
+            case "$SIG_LEVEL_VERDICT" in
+                critical|insecure)
+                    weak_repos+=("$repo_name|$SIG_LEVEL_REASON")
+                    unsafe_repo_found=true
+                    ;;
+                warn)
+                    trust_repos+=("$repo_name|$SIG_LEVEL_REASON")
+                    trust_repo_found=true
+                    ;;
+            esac
+        done < <("$pacman_conf_bin" --config="$pacman_conf" --repo-list 2>/dev/null)
+
+        for entry in "${weak_repos[@]:-}"; do
+            [[ -z "$entry" ]] && continue
+            echo -e "  ${RED}✗${NC} [${entry%%|*}]: ${YELLOW}${entry#*|}${NC}"
+        done
+        for entry in "${trust_repos[@]:-}"; do
+            [[ -z "$entry" ]] && continue
+            echo -e "  ${YELLOW}⚠${NC} [${entry%%|*}]: ${entry#*|}"
+        done
+
+        if [[ "$unsafe_repo_found" == "true" ]]; then
+            echo ""
+            echo -e "  ${RED}⚠️  UNSICHERE REPO-CONFIG GEFUNDEN!${NC}"
+            echo -e "  ${YELLOW}Mindestens ein Repo erzwingt keine Paketsignaturen — ein kompromittierter${NC}"
+            echo -e "  ${YELLOW}Mirror kann dort beliebige Pakete einschleusen.${NC}"
+            echo ""
+            echo -e "  ${BOLD}Fix:${NC} in $pacman_conf die betroffene Sektion auf"
+            echo -e "        ${GREEN}SigLevel = Required DatabaseOptional${NC} setzen"
+            echo -e "  ${DIM}  (Pakete müssen signiert sein; nur die Repo-Datenbank darf unsigniert bleiben)${NC}"
+        elif [[ "$trust_repo_found" == "true" ]]; then
+            log_wrn "Paketsignaturen erzwungen, aber die Vertrauensstufe wird nicht geprüft (TrustAll)"
+            echo -e "  ${DIM}  Nur ein Risiko, wenn ein fremder Schlüssel im Keyring liegt — Signaturen selbst sind Pflicht.${NC}"
+        else
+            log_ok "$repo_total Repos geprüft: alle erzwingen Paketsignaturen ($repo_checked eigene SigLevel, $repo_inherited erben [options])"
+        fi
     fi
 
     # ── 3d: makepkg.conf Checksums ───────────────────────────────────────────────

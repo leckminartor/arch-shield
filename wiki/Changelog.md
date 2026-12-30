@@ -6,6 +6,67 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ---
 
+## [1.6.2] — 2026-12-30
+
+### Fixed — [3c] meldete die strenge Arch-Standardkonfiguration als Sicherheitslücke
+
+Gemeldet aus einem echten `--harden`-Lauf auf CachyOS:
+
+```
+✗ [cachyos] SigLevel = unsicher: SigLevel = Required DatabaseOptional
+⚠️  UNSICHERE REPO-CONFIG GEFUNDEN!
+```
+
+Das war ein Fehlalarm. `Required DatabaseOptional` ist die **strenge**
+Arch-Standard-Einstellung: Pakete müssen signiert sein, nur die
+Repo-Datenbank darf unsigniert bleiben. Ursache war ein Substring-Test
+(`grep -E "TrustAll|Never|Optional"`), bei dem `Optional` auch in
+`DatabaseOptional` steckt — der Check schlug damit auf *jedem* CachyOS- und
+Standard-Arch-System an und empfahl einen `sed`, der im konkreten Fall nichts
+ändert.
+
+**Umsetzung: pacman-conf als Quelle der Wahrheit statt eigenem INI-Parser.**
+Ein erster Entwurf baute die Sektionen selbst nach; der Dual-Review zeigte
+drei Abweichungen von pacman, zwei davon still (letzte `SigLevel`-Zeile
+gewinnt, partielle Werte erben `[options]`, `Include =` in Repo-Sektionen).
+Jetzt werden die aufgelösten Werte von `pacman-conf --config=… --repo-list`
+und `pacman-conf --repo=<name> SigLevel` gelesen — damit sind `Include`,
+Vererbung, Mehrfachzeilen und die `Package*`/`Database*`-Präfixe automatisch
+korrekt.
+
+- **Bewertung nur auf Paketebene, korrekt nach pacman-Semantik:**
+  `PackageRequired` = ok, `PackageOptional` = unsicher (unsignierte Pakete),
+  `PackageNever` = kritisch, `PackageTrustAll` = **Warnung**, nicht kritisch
+  (Signatur bleibt Pflicht, nur die Vertrauensstufe wird nicht geprüft —
+  die alte Textausgabe „hebt die Paketsignatur-Prüfung auf" war falsch).
+- **`[options]` wird nicht mehr als Repo gezählt**, und der globale Check
+  (3b) greift nicht mehr per `grep "^SigLevel.*Required"` über die ganze
+  Datei (ein strenges Repo konnte einen unsicheren Globalwert verdecken).
+  Die frühere Doppelmeldung derselben Zeile durch 3b und 3c ist entfallen.
+- **„Nicht prüfbar" erscheint nie mehr als „OK":** fehlende/unlesbare Datei,
+  fehlendes `pacman-conf` oder eine für pacman unparsebare Config führen zu
+  einer expliziten Warnung (`PACMAN_SIG_AUDITED=false`), nicht zum grünen
+  Haken.
+- **Ehrliche Zählung:** „7 Repos geprüft: alle erzwingen Paketsignaturen
+  (1 eigene SigLevel, 6 erben [options])" statt „Alle 1 Repos".
+- **`LocalFileSigLevel`** wird als Hinweis gemeldet (`pacman -U` akzeptiert
+  unsignierte Dateien) — bewusst ohne Wertung, weil selbst gebaute
+  AUR-Pakete unsigniert sind.
+
+**Test:** Harness `test-siglevel.sh` extrahiert die echte Funktion und die
+echten 3b/3c-Blöcke aus dem Skript und prüft 15 Fälle gegen `pacman-conf` als
+Ground Truth: Standard-Arch, CachyOS (der gemeldete Fall), partielles
+`DatabaseOptional` (erbt Required), `Optional`, `PackageOptional`,
+`Never`, zwei SigLevel-Zeilen, Header mit Leerzeichen, `Required TrustAll`,
+global `Optional TrustAll`, global `Required DatabaseOptional`, fehlende
+Datei, Verzeichnis statt Datei, unparsebare Config. **15/15 PASS** auf Host
+und im Distrobox-Container; `bash -n` sauber; echter Host jetzt
+„7 Repos geprüft: alle erzwingen Paketsignaturen".
+
+**arch-shield-Änderungen (v1.6.2):** `SCRIPT_VERSION` 1.6.2, Changelog +
+Version-History, README-Badges. Der aur-scan-Pin bleibt v2.6.1; Scan-Module,
+Grep-Filter und C2-Blocklist unverändert.
+
 ## [1.6.1] — 2026-12-30
 
 ### Changed — aur-scan-Pin v2.6.0 → v2.6.1
@@ -444,6 +505,7 @@ over Tor disguised as `argv[0]=dbus-daemon`.
 | 1.5.5 | 2026-09-30 | Fix: Guarded shell-integration source (alle 4 Shells) + Migration bare→guarded + Repair fehlender Integrations-Dateien (SHA256-verifiziert) |
 | 1.6.0 | 2026-12-11 | Wave-4-Abdeckung: DirtyBlanket-Wurm (npm-IOCs, systemd-fontd, Tor-Proxy) + Okt-2026-Typosquat-Welle (16 gebannte Namen, Archiv-Laundering-Grep), aur-scan-Pin v2.6.0 |
 | 1.6.1 | 2026-12-30 | aur-scan-Pin v2.6.1: Payloads in committeten Repo-Dateien (ATOMIC-016/017/018) + drei gemessene False Positive behoben (FUNC-001 `*fetch`-Dateinamen, PERSIST-003 Cron-Löschung, DEEP-001 `unzip`+/dev/stdin) |
+| 1.6.2 | 2026-12-30 | Fix: [3c] meldete `SigLevel = Required DatabaseOptional` als unsicher (Substring `Optional` traf `DatabaseOptional`). Prüfung jetzt über `pacman-conf`-aufgelöste Werte (Include, Vererbung, Package*/Database*-Präfixe), TrustAll nur Warnung, „nicht prüfbar" nie „OK", LocalFileSigLevel-Hinweis. 15/15 Fixture-Tests |
 
 ---
 
